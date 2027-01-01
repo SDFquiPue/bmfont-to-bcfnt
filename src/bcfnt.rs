@@ -286,6 +286,11 @@ impl Tglp {
 pub const CWDH_MAGIC: &[u8; 4] = b"CWDH";
 pub const CWDH_HEADER_SIZE: u32 = 0x10;
 
+// size of the whole section, rounded up to a multiple of 4 so the CMAP that comes after is aligned for the 3DS CPU
+pub fn cwdh_section_size(number_of_glyphs: u32) -> u32 {
+    CWDH_HEADER_SIZE + (3 * number_of_glyphs).next_multiple_of(4)
+}
+
 
 #[derive(Debug, Default, Clone)]
 pub struct  Cwdh {
@@ -315,7 +320,8 @@ impl Cwdh {
             {} glyphs but {} glyph width", expected_number_of_glyphs, self.glyph_widths.len()));
         }
 
-        let section_size: u32 = CWDH_HEADER_SIZE + 3 * expected_number_of_glyphs as u32;
+        let section_size: u32 = cwdh_section_size(expected_number_of_glyphs as u32);
+        let section_end = bcfnt.len() + section_size as usize;
 
         bcfnt.write_all(CWDH_MAGIC)?;
 
@@ -332,6 +338,9 @@ impl Cwdh {
             bcfnt.push(left_glyph_width_char_width[1] as u8);
             bcfnt.push(left_glyph_width_char_width[2] as u8);
         }
+
+        // empty bytes to reach the multiple of 4
+        bcfnt.resize(section_end, 0);
 
         Ok(())
     }
@@ -467,7 +476,7 @@ pub fn make_bcfnt(font: &Font, texture: &Texture)
     // contains the ehader -> the gap -> the texture data taht is 4 bytes for each pixels (red, green, blue and alpha)
     let tglp_size: u32 = TGLP_HEADER_SIZE + THE_GAP as u32 + (4 * texture_sheet_dimentions["sheet_size"]);
     // 3 * font.declared_glyph_count cause we store left, glyph width and char width for each glyph
-    let cwdh_size: u32 = CWDH_HEADER_SIZE + 3 * number_of_glyphs;
+    let cwdh_size: u32 = cwdh_section_size(number_of_glyphs);
 
     // this one depends on the mapping method, rn i only do direct so it's 1 id written on 2 bytes
     let cmap_size: u32 = CMAP_HEADER_SIZE + (2 * cmap_table.len()) as u32;

@@ -18,6 +18,7 @@ use std::path::Path;
 #[derive(Debug, Default)]
 pub struct FontInfo{
     pub face: String, // font name
+    pub outline: u32, // thickness of the outline drawn around the glyphs (0 = no outline)
 }
 
 
@@ -28,6 +29,7 @@ pub struct CommonInfo {
     pub scale_width: u32, // width (length) of the texture sheet
     pub scale_height: u32, // height of the texture file
     pub pages: u32, // number of pages of the texture file 
+    pub alpha_channel: u32, // what the .fnt says is in the alpha channel : 0 = glyph, 1 = outline, 2 = both, 3 = zero, 4 = one
 }
 
 
@@ -91,6 +93,11 @@ fn parse_line(line: &str)
         let key_name = rest.split('"').nth(0).unwrap().replace("=", "").to_string();
         let font_name = rest.split('"').nth(1).unwrap().to_string();
         keys_and_values.push((key_name, font_name));
+
+        // the outline is after the title so we can read it normally
+        if let Some(outline) = rest.split_whitespace().find_map(|content| content.strip_prefix("outline=")) {
+            keys_and_values.push(("outline".to_string(), outline.to_string()));
+        }
         Ok((line_type, keys_and_values))
     } else {
 
@@ -140,7 +147,9 @@ fn get_font_infos(parsed_line: &(String, Vec<(String, String)>)) -> Result<FontI
     }
 
     Ok(FontInfo{
-        face: read_field(&parsed_line.1, "face")?.to_string()
+        face: read_field(&parsed_line.1, "face")?.to_string(),
+        // not every .fnt has it
+        outline: read_field_u32(&parsed_line.1, "outline").unwrap_or(0),
     })
 }
 
@@ -155,6 +164,8 @@ fn get_common_infos(parsed_line: &(String, Vec<(String, String)>)) -> Result<Com
         scale_width: read_field_u32(&parsed_line.1, "scaleW")?, 
         scale_height: read_field_u32(&parsed_line.1, "scaleH")?, 
         pages: read_field_u32(&parsed_line.1, "pages")?, 
+        // not every .fnt has it
+        alpha_channel: read_field_u32(&parsed_line.1, "alphaChnl").unwrap_or(0),
     })
 }
 

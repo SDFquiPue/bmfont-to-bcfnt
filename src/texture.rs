@@ -83,9 +83,69 @@ impl Texture {
 //        GLYPHS TEXTURE CONVERSION FUNCTION
 //-----------------------------------------------------------------------------------------------
 
+// where the shape of the letters is stored in the .tga
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GlyphChannel {
+    Alpha,
+    Rgb,
+}
+
+impl GlyphChannel {
+    // how much of the pixel is covered by the letter : 0 = empty, 255 = full
+    fn coverage(self, pixel: [u8; 4]) -> u8 {
+        match self {
+            GlyphChannel::Alpha => pixel[3],
+            GlyphChannel::Rgb => pixel[0].max(pixel[1]).max(pixel[2]),
+        }
+    }
+}
+
+// Depending on the font, the letters are in the alpha channel (with RGB all white) or in RGB (with alpha empty or full).
+// The .fnt can't be trusted for that (the .tga may have been edited after the export) so we look at the pixels :
+// a channel that has the same value everywhere can't contain letters
+pub fn find_glyph_channel(font: &Font, texture: &Texture) -> Result<GlyphChannel> {
+    // (min, max) of the coverage that each channel would give
+    let mut alpha_range = (255u8, 0u8);
+    let mut rgb_range = (255u8, 0u8);
+
+    for glyph in &font.glyphs {
+        for y in glyph.y..glyph.y + glyph.height {
+            for x in glyph.x..glyph.x + glyph.width {
+                let pixel = texture.get_pixel(x, y)?;
+
+                let alpha = GlyphChannel::Alpha.coverage(pixel);
+                alpha_range = (alpha_range.0.min(alpha), alpha_range.1.max(alpha));
+
+                let rgb = GlyphChannel::Rgb.coverage(pixel);
+                rgb_range = (rgb_range.0.min(rgb), rgb_range.1.max(rgb));
+            }
+        }
+    }
+
+    let alpha_has_shapes = alpha_range.0 < alpha_range.1;
+    let rgb_has_shapes = rgb_range.0 < rgb_range.1;
+
+    match (alpha_has_shapes, rgb_has_shapes) {
+        (true, false) => Ok(GlyphChannel::Alpha),
+        (false, true) => Ok(GlyphChannel::Rgb),
+        // alpha is the normal place for the letters, except if the font has an outline and stores it there
+        (true, true) => {
+            if font.font_infos.outline > 0 && font.common_infos.alpha_channel == 1 {
+                Ok(GlyphChannel::Rgb)
+            } else {
+                Ok(GlyphChannel::Alpha)
+            }
+        }
+        (false, false) => Err(anyhow!(
+            "No letters found in the texture, every glyph pixel is the same. Is it the right .tga for this .fnt ?"
+        )),
+    }
+}
+
 pub fn make_glyph_cell(
     font: &Font, 
     texture: &Texture, 
+    glyph_channel: GlyphChannel,
     glyph_id: usize, 
     cell_width: u32, 
     cell_height: u32
@@ -115,10 +175,8 @@ pub fn make_glyph_cell(
                 // citro2d text mode uses ONLY texture alpha as the glyph mask:
                 //   texenv0.a   = vtxcolor.a * texture0.a
                 //   texenv0.rgb = vtxcolor.rgb        (texture RGB is ignored)
-                //
-                // dwarvenaxe-l.fnt: alphaChnl=1, red/green/blueChnl=0
-                // => glyph is in RGB, A is the empty outline channel.
-                let coverage = p[0].max(p[1]).max(p[2]); // keep antialiasing
+                // so we put the shape of the letter in alpha, wherever it was in the .tga
+                let coverage = glyph_channel.coverage(p); // keep antialiasing
 
                 glyph_texture.push([255, 255, 255, coverage]);
             }
@@ -143,10 +201,14 @@ pub fn encapsulate_glyphs(
 
     let mut glyphs_in_cells: Vec<Vec<[u8; 4]>> = Vec::new();
 
+    let glyph_channel = find_glyph_channel(font, texture)?;
+    println!("Letters found in the {glyph_channel:?} channel of the texture");
+
     for g_id in 0..font.glyphs.len() {
         let new_glyph_texture = make_glyph_cell(
             &font, 
             &texture,
+            glyph_channel,
             g_id,
             cell_width, 
             cell_height
@@ -337,6 +399,38 @@ pub fn glyph_to_tglp_data_conversion(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parser::Glyph;
+
+    // a 2x1 font with one letter : left pixel empty, right pixel full
+    fn channel_of(empty: [u8; 4], full: [u8; 4], outline: u32, alpha_channel: u32) -> Result<GlyphChannel> {
+        let mut font = Font::default();
+        font.font_infos.outline = outline;
+        font.common_infos.alpha_channel = alpha_channel;
+        font.glyphs.push(Glyph {
+            id: 65, x: 0, y: 0, width: 2, height: 1,
+            x_offset: 0, y_offset: 0, x_advance: 2, page: 0, channel: 15,
+        });
+        let image = RgbaImage::from_raw(2, 1, [empty, full].concat()).unwrap();
+        find_glyph_channel(&font, &Texture { image })
+    }
+
+    #[test]
+    fn letters_are_found_in_the_right_channel() {
+        let (black, white) = ([0, 0, 0], [255, 255, 255]);
+        let px = |rgb: [u8; 3], a: u8| [rgb[0], rgb[1], rgb[2], a];
+
+        // RGB all white, even when the .fnt pretends that alpha is the outline
+        assert_eq!(channel_of(px(white, 0), px(white, 255), 0, 0).unwrap(), GlyphChannel::Alpha);
+        assert_eq!(channel_of(px(white, 0), px(white, 255), 0, 1).unwrap(), GlyphChannel::Alpha);
+        // alpha empty or full
+        assert_eq!(channel_of(px(black, 0), px(white, 0), 0, 1).unwrap(), GlyphChannel::Rgb);
+        assert_eq!(channel_of(px(black, 255), px(white, 255), 0, 4).unwrap(), GlyphChannel::Rgb);
+        // letters in both, then a real outline in alpha
+        assert_eq!(channel_of(px(black, 0), px(white, 255), 0, 1).unwrap(), GlyphChannel::Alpha);
+        assert_eq!(channel_of(px(black, 0), px(white, 255), 2, 1).unwrap(), GlyphChannel::Rgb);
+        // nothing to draw
+        assert!(channel_of(px(white, 255), px(white, 255), 0, 0).is_err());
+    }
 
     // where the 3DS GPU looks for the pixel (x, y) : tiles are stored one after the other,
     // and inside a tile the bits of x and y are interleaved (Morton order)
