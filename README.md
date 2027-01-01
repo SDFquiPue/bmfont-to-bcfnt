@@ -7,5 +7,3 @@ Call this in the terminal with:
 ```
 cargo run --release -- path_to_descriptor.fnt path_to_texture.tga -o font_name.bcfnt
 ```
-
-Currently not working, the resulting bcfnt is pixel garbage when drawn on a 3DS with citro2d's C2D_FontLoad
